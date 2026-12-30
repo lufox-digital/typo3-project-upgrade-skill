@@ -75,6 +75,7 @@ docker run --rm -u 0 --entrypoint composer \
 - `--dry-run` first, then the same command without it: the dry run changes neither `vendor/` nor `composer.lock`. Add `--ignore-platform-req=ext-…` only for extensions the build image lacks but the runtime image has.
 - `safe.directory` avoids git's "dubious ownership" refusal on vendor checkouts owned by the app user.
 - Composer as root writes root-owned files: afterwards `find /var/www -user 0 -exec chown <app-uid>:<app-gid> {} +`, then run `extension:setup`, `database:updateschema` and `cache:flush` as the web user.
+- After every `cache:flush`, run these two as the web user, directly and in this order: `vendor/bin/typo3 cache:warmup`, then `vendor/bin/typo3 cache:flush --group pages`. The second one removes an error page that a visitor caused before the warmup was done, and it leaves the warm system caches alone. Then open one page with a plugin over the canonical URL: `body=$(curl -fsSL https://site/<page-with-plugin>) && ! grep -q 'Oops, an error occurred' <<<"$body" && echo OK` has to print `OK`. No `OK` means that the fetch failed or that the page shows the error. Without the warmup the first visitor builds the caches. On one site that first request put the error text into the page cache with HTTP 200, and every visitor saw it until the next flush. The cause there was a listener for `AfterTcaCompilationEvent` that takes Extbase services in its constructor: they were created before the web request existed. The two commands remove the error page, the listener still needs a fix.
 - A source-installed package with an earlier on-instance hotfix blocks the update (`VcsDownloader … Source directory … has uncommitted changes`). Diff the hotfix against the target ref first; only when the target already contains it, discard it with `git checkout -- <file>` inside that vendor directory, in the same container run as the update.
 - Check the result over the canonical HTTPS URL; an HTTP alias that redirects answers 301 and proves nothing about the page.
 
@@ -203,6 +204,8 @@ New opt-in required:
 ```bash
 # FE render: assert a marker only your sitepackage emits, not status + <title>
 curl -fsS https://site/ | grep -c 'class="page-content"'
+# A page with a plugin: has to print OK, an error page can come with HTTP 200
+body=$(curl -fsSL https://site/<page-with-plugin>) && ! grep -q 'Oops, an error occurred' <<<"$body" && echo OK
 # BE login
 curl -si https://site/typo3/ | head -5
 # Processed images exist
